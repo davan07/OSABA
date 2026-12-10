@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Starvation in a Priority-Based Printer Queue — OS Prototype</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-main">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="6 9 6 2 18 2 18 9"></polyline>
+            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+            <rect x="6" y="14" width="12" height="8"></rect>
+          </svg>
+        </div>
+        <div>
+          <div class="eyebrow">VVCE Dept. of CSE (AI&amp;ML) • Operating System (1BCIOS303)</div>
+          <h1>Starvation in a Priority-Based Printer Queue</h1>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="status-pill" id="engineStatus" title="Compiled C backend status">
+          <span class="status-dot"></span>
+          <span id="engineStatusText">Checking C Engine…</span>
+        </div>
+        <button type="button" class="btn btn-secondary" id="openSourceBtn">
+          View C Source
+        </button>
+      </div>
+    </header>
+
+    <!-- Mode & Preset Bar -->
+    <section class="control-strip card">
+      <div class="control-group">
+        <span class="group-label">Simulation Mode</span>
+        <div class="segmented" role="tablist" aria-label="Simulation Mode">
+          <button type="button" class="seg-btn active" data-mode="baseline">
+            Baseline <span class="seg-sub">(Report C)</span>
+          </button>
+          <button type="button" class="seg-btn" data-mode="aging">
+            With Aging <span class="seg-sub">(Remedy)</span>
+          </button>
+          <button type="button" class="seg-btn" data-mode="compare">
+            Side-by-Side Compare
+          </button>
+        </div>
+      </div>
+
+      <div class="control-group presets-group">
+        <span class="group-label">Report &amp; Test Presets</span>
+        <div class="preset-pills" id="presetPills"></div>
+      </div>
+    </section>
+
+    <!-- Main Workspace Grid -->
+    <main class="workspace-grid">
+      <!-- Left Panel: Input Queue Builder -->
+      <aside class="card panel-inputs">
+        <div class="panel-header">
+          <div>
+            <h2>Print Queue Input</h2>
+            <p class="muted" id="presetDescription">Configure jobs (max 20) and observation limit.</p>
+          </div>
+        </div>
+
+        <div class="sim-params">
+          <label class="field">
+            <span>Observation Limit (time)</span>
+            <input type="number" id="limitInput" min="1" max="10000" value="20" />
+          </label>
+          <label class="field" id="agingField">
+            <span>Aging Interval (units/boost)</span>
+            <input type="number" id="agingInput" min="1" max="1000" value="4" />
+          </label>
+        </div>
+
+        <div class="job-table-wrap">
+          <table class="job-input-table">
+            <thead>
+              <tr>
+                <th>Job</th>
+                <th title="Arrival Time (>= 0)">AT</th>
+                <th title="Printing / Burst Time (> 0)">BT</th>
+                <th title="Priority (1 = Highest)">Priority</th>
+                <th>Level</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="jobTableBody"></tbody>
+          </table>
+        </div>
+
+        <div id="validationAlert" class="alert alert-error hidden" role="alert"></div>
+
+        <div class="input-actions">
+          <button type="button" class="btn btn-secondary" id="addJobBtn">+ Add Job</button>
+          <button type="button" class="btn btn-ghost" id="resetPresetBtn">Reset</button>
+          <button type="button" class="btn btn-primary" id="runSimBtn">
+            Run C Simulation
+          </button>
+        </div>
+
+        <div class="rules-mini">
+          <div class="rules-title">Scheduling Rules (Section 3.3)</div>
+          <ul>
+            <li><strong>1 = Highest priority</strong>; smaller number runs first.</li>
+            <li><strong>Tie-break:</strong> earlier arrival time wins.</li>
+            <li><strong>Non-preemptive:</strong> running job finishes before next pick.</li>
+            <li><strong>Limit:</strong> starts while <code>time &lt; limit</code> and completes.</li>
+          </ul>
+        </div>
+      </aside>
+
+      <!-- Right Panel: Visualizations & Results -->
+      <section class="results-column">
+        <!-- KPI Cards -->
+        <div class="kpi-grid" id="kpiGrid">
+          <div class="kpi-card">
+            <div class="kpi-label">Completed Jobs</div>
+            <div class="kpi-value" id="kpiCompleted">—</div>
+            <div class="kpi-sub" id="kpiCompletedSub">Within observation window</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Waiting / Starved</div>
+            <div class="kpi-value" id="kpiWaiting">—</div>
+            <div class="kpi-sub" id="kpiWaitingSub">Still in queue at end</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Avg Waiting Time</div>
+            <div class="kpi-value" id="kpiAvgWT">—</div>
+            <div class="kpi-sub">Over completed jobs</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Avg Turnaround</div>
+            <div class="kpi-value" id="kpiAvgTAT">—</div>
+            <div class="kpi-sub">TAT = CT − AT</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Printer Utilisation</div>
+            <div class="kpi-value" id="kpiUtil">—</div>
+            <div class="kpi-sub" id="kpiUtilSub">Busy vs clock window</div>
+          </div>
+        </div>
+
+        <!-- Comparison Banner (only in compare mode) -->
+        <div class="card comparison-card hidden" id="comparisonSummary"></div>
+
+        <!-- Gantt Chart & Starvation Visualizer -->
+        <div class="card">
+          <div class="panel-header gantt-header">
+            <div>
+              <h2 id="ganttTitle">Gantt Chart &amp; Starvation Timeline</h2>
+              <p class="muted" id="ganttSubtitle">
+                Printer execution order and elapsed waiting intervals of unserved jobs.
+              </p>
+            </div>
+            <div class="legend">
+              <span class="legend-item"><i class="swatch swatch-p1"></i>High (P1)</span>
+              <span class="legend-item"><i class="swatch swatch-p2"></i>Medium (P2)</span>
+              <span class="legend-item"><i class="swatch swatch-p3"></i>Low (P3+)</span>
+              <span class="legend-item"><i class="swatch swatch-starved"></i>Starved</span>
+              <span class="legend-item"><i class="swatch swatch-queued"></i>Queued Wait</span>
+            </div>
+          </div>
+
+          <div id="ganttContainer" class="gantt-container"></div>
+          <div id="ganttCompareContainer" class="gantt-container hidden"></div>
+        </div>
+
+        <!-- Interactive Step-by-Step Scheduler Walkthrough -->
+        <div class="card">
+          <div class="panel-header step-header">
+            <div>
+              <h2>Step-by-Step Scheduler Walkthrough</h2>
+              <p class="muted">Inspect the ready queue and selection decision at each clock tick.</p>
+            </div>
+            <div class="playback-controls">
+              <button type="button" class="btn btn-icon" id="stepStartBtn" title="First step">⏮</button>
+              <button type="button" class="btn btn-icon" id="stepPrevBtn" title="Previous step">◀</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="stepPlayBtn">Play</button>
+              <button type="button" class="btn btn-icon" id="stepNextBtn" title="Next step">▶</button>
+              <button type="button" class="btn btn-icon" id="stepEndBtn" title="Final state">⏭</button>
+            </div>
+          </div>
+
+          <div class="step-body">
+            <div class="step-status-box">
+              <div class="step-badge" id="stepBadge">Step 1</div>
+              <div class="step-title" id="stepTitle">—</div>
+              <div class="step-detail" id="stepDetail">—</div>
+              <input type="range" id="stepSlider" min="0" max="0" value="0" class="step-slider" />
+            </div>
+            <div class="ready-queue-box">
+              <div class="rq-header">
+                <span>Ready Queue at Clock <strong id="rqClock">t = 0</strong></span>
+                <span class="muted">Sorted by Selection Order</span>
+              </div>
+              <div id="readyQueueList" class="rq-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Detailed Output Tables -->
+        <div class="tables-grid">
+          <div class="card">
+            <div class="panel-header">
+              <div>
+                <h2>Completed Jobs</h2>
+                <p class="muted"><code>TAT = CT − AT</code>, <code>WT = TAT − BT</code></p>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead id="completedHead"></thead>
+                <tbody id="completedBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="panel-header">
+              <div>
+                <h2>Jobs Still Waiting</h2>
+                <p class="muted">Elapsed waiting time = <code>finalTime − AT</code></p>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Job</th>
+                    <th>Priority</th>
+                    <th>AT</th>
+                    <th>Elapsed Wait</th>
+                    <th>Diagnosis</th>
+                  </tr>
+                </thead>
+                <tbody id="waitingBody"></tbody>
+              </table>
+            </div>
+            <div id="notArrivedBox" class="not-arrived-box hidden"></div>
+          </div>
+        </div>
+
+        <!-- Authentic Terminal Views (Figures 6.1 & 6.2) -->
+        <div class="card">
+          <div class="panel-header">
+            <div>
+              <h2>Live C Program Terminal I/O</h2>
+              <p class="muted">Executed directly by compiled C binary (<code>printer_starvation.c</code> / <code>printer_aging.c</code>)</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="copyOutputBtn">Copy Output</button>
+          </div>
+
+          <div class="terminal-grid">
+            <div class="terminal-window">
+              <div class="terminal-bar">
+                <span class="dot red"></span>
+                <span class="dot yellow"></span>
+                <span class="dot green"></span>
+                <span class="terminal-title" id="termInTitle">printer_starvation — input</span>
+              </div>
+              <pre class="terminal-pre terminal-in" id="rawInputPre"></pre>
+            </div>
+
+            <div class="terminal-window">
+              <div class="terminal-bar">
+                <span class="dot red"></span>
+                <span class="dot yellow"></span>
+                <span class="dot green"></span>
+                <span class="terminal-title" id="termOutTitle">printer_starvation — output</span>
+              </div>
+              <pre class="terminal-pre terminal-out" id="rawOutputPre"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- C Source Code Modal -->
+  <div id="sourceModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="sourceModalTitle">
+    <div class="modal-backdrop" id="modalBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="sourceModalTitle">C Implementation Source Code</h2>
+          <p class="muted">Section 5.7 baseline code and Aging remedy extension</p>
+        </div>
+        <button type="button" class="btn btn-icon" id="closeModalBtn" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-tabs">
+        <button type="button" class="seg-btn active" data-src="baseline">printer_starvation.c</button>
+        <button type="button" class="seg-btn" data-src="aging">printer_aging.c</button>
+        <button type="button" class="btn btn-secondary btn-sm copy-src-btn" id="copySourceBtn">Copy C Code</button>
+      </div>
+      <pre class="source-pre" id="sourceCodePre">Loading…</pre>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
